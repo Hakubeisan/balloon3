@@ -1,0 +1,1124 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>あがれ！バルーンちゃん！</title>
+    <!-- Tailwind CSS for UI layout -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Font Awesome for Icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <!-- MediaPipe Face Mesh & Camera Utils for Head Tracking -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+    
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=MURECHO:wght@400;700;900&display=swap');
+        
+        body {
+            font-family: 'MURECHO', sans-serif;
+            touch-action: manipulation;
+            user-select: none;
+            -webkit-user-select: none;
+            overflow: hidden;
+            background-color: #3faeff;
+        }
+
+        /* Fullscreen Game Canvas */
+        #gameCanvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+            position: absolute;
+            inset: 0;
+            z-index: 10;
+            background: transparent;
+        }
+
+        /* Glassmorphism Panel UI */
+        .glass-panel {
+            background: rgba(255, 255, 255, 0.92);
+            backdrop-filter: blur(12px);
+            border: 4px solid #ffffff;
+            box-shadow: 0 15px 35px rgba(0,0,0,0.25);
+        }
+
+        .btn-bounce {
+            transition: transform 0.1s ease, box-shadow 0.1s ease;
+        }
+        .btn-bounce:active {
+            transform: scale(0.95);
+        }
+
+        /* Fullscreen Background Webcam Video */
+        #webcamVideo {
+            position: absolute;
+            inset: 0;
+            width: 100vw;
+            height: 100vh;
+            object-fit: cover;
+            transform: scaleX(-1);
+            z-index: 0;
+            pointer-events: none;
+            transition: opacity 0.2s ease;
+        }
+    </style>
+</head>
+<body class="relative w-screen h-screen m-0 p-0 overflow-hidden select-none bg-sky-500">
+
+    <!-- Background Webcam Video element -->
+    <video id="webcamVideo" playsinline autoplay muted></video>
+
+    <!-- Canvas for Face Landmark processing (Hidden buffer) -->
+    <canvas id="cameraCanvas" class="hidden"></canvas>
+
+    <!-- Main Render Canvas -->
+    <canvas id="gameCanvas"></canvas>
+
+    <!-- Operation Status Indicator Widget (Top Left) -->
+    <div id="cameraPreviewContainer" class="absolute top-4 left-4 z-30 flex flex-col items-start pointer-events-none transition-opacity duration-300">
+        <div id="faceStatus" class="text-xs font-black px-3 py-1.5 rounded-full bg-black/60 text-white shadow-md border border-white/30 backdrop-blur-sm">
+            顔を探しています...
+        </div>
+        <div id="moveDirIndicator" class="text-xs text-yellow-300 font-extrabold drop-shadow mt-1.5 bg-black/60 px-3 py-1 rounded-full border border-white/20">
+            正面 (停止)
+        </div>
+    </div>
+
+    <!-- Top Right Controls (Settings, Sound, Control Mode) -->
+    <div class="absolute top-4 right-4 z-[90] flex items-center gap-2">
+        <!-- Settings Modal Open Button -->
+        <button id="openSettingsBtn" class="bg-white/95 hover:bg-white text-gray-800 font-black p-3 rounded-full shadow-lg border-2 border-white btn-bounce flex items-center justify-center w-12 h-12 cursor-pointer">
+            <i class="fas fa-cog text-xl text-sky-600"></i>
+        </button>
+
+        <!-- Sound Toggle -->
+        <button id="soundToggleBtn" class="bg-white/95 hover:bg-white text-gray-800 font-black p-3 rounded-full shadow-lg border-2 border-white btn-bounce flex items-center justify-center w-12 h-12 cursor-pointer">
+            <i id="soundIcon" class="fas fa-volume-up text-xl text-sky-600"></i>
+        </button>
+
+        <!-- Control Mode Switcher -->
+        <button id="controlModeBtn" class="bg-white/95 hover:bg-white text-gray-800 font-black px-4 py-2.5 rounded-full shadow-lg border-2 border-white btn-bounce flex items-center gap-2 text-sm cursor-pointer">
+            <i id="controlModeIcon" class="fas fa-camera text-sky-600"></i>
+            <span id="controlModeText">顔向き操作</span>
+        </button>
+    </div>
+
+    <!-- Settings Modal -->
+    <div id="settingsModal" class="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-md hidden">
+        <div class="glass-panel rounded-3xl p-6 max-w-md w-full relative flex flex-col gap-4 shadow-2xl max-h-[90vh] overflow-y-auto">
+            <div class="flex justify-between items-center border-b border-sky-200 pb-3">
+                <h2 class="text-xl font-black text-sky-900 flex items-center gap-2">
+                    <i class="fas fa-sliders-h text-sky-600"></i> ゲーム設定
+                </h2>
+                <button id="closeSettingsBtn" class="text-gray-400 hover:text-gray-600 font-bold text-2xl px-2 cursor-pointer">
+                    <i class="fas fa-times"></i>
+                </button>
+            </div>
+
+            <!-- Settings Controls -->
+            <div class="space-y-3.5 text-sm text-gray-700 font-bold">
+                <!-- Camera Drive Mode Selection -->
+                <div class="bg-sky-50/90 p-3 rounded-2xl border border-sky-100">
+                    <label class="block text-sky-900 mb-2 font-black">カメラ操作方式</label>
+                    <div class="grid grid-cols-2 gap-2">
+                        <button id="modeYawBtn" class="py-2 px-3 rounded-xl border-2 border-sky-500 bg-sky-500 text-white font-bold text-xs flex items-center justify-center gap-1 cursor-pointer">
+                            <i class="fas fa-arrows-alt-h"></i> 顔の向き (角度)
+                        </button>
+                        <button id="modePosBtn" class="py-2 px-3 rounded-xl border-2 border-sky-200 bg-white text-gray-600 font-bold text-xs flex items-center justify-center gap-1 cursor-pointer">
+                            <i class="fas fa-user"></i> 顔の位置 (左右)
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Sensitivity Adjustment -->
+                <div class="bg-sky-50/90 p-3 rounded-2xl border border-sky-100">
+                    <div class="flex justify-between mb-1">
+                        <span>操作の感度</span>
+                        <span id="sensitivityText" class="text-sky-600 font-black">標準 (1.0x)</span>
+                    </div>
+                    <input id="sensitivitySlider" type="range" min="0.5" max="2.5" step="0.25" value="1.0" class="w-full accent-sky-500 cursor-pointer">
+                </div>
+
+                <!-- Game Time Limit Setting (10s - 90s) -->
+                <div class="bg-sky-50/90 p-3 rounded-2xl border border-sky-100">
+                    <div class="flex justify-between mb-1">
+                        <span><i class="fas fa-stopwatch text-amber-500 mr-1"></i> 制限時間</span>
+                        <span id="timeLimitText" class="text-amber-600 font-black">30 秒</span>
+                    </div>
+                    <input id="timeLimitSlider" type="range" min="10" max="90" step="5" value="30" class="w-full accent-amber-500 cursor-pointer">
+                </div>
+
+                <!-- Camera Opacity Setting (0% - 100%) -->
+                <div class="bg-sky-50/90 p-3 rounded-2xl border border-sky-100">
+                    <div class="flex justify-between mb-1">
+                        <span><i class="fas fa-eye text-indigo-500 mr-1"></i> カメラ映像の濃さ</span>
+                        <span id="cameraOpacityText" class="text-indigo-600 font-black">100%</span>
+                    </div>
+                    <input id="cameraOpacitySlider" type="range" min="0" max="100" step="10" value="100" class="w-full accent-indigo-500 cursor-pointer">
+                </div>
+
+                <!-- BGM Volume Slider -->
+                <div class="bg-sky-50/90 p-3 rounded-2xl border border-sky-100">
+                    <div class="flex justify-between mb-1">
+                        <span><i class="fas fa-music text-sky-500 mr-1"></i> BGM 音量</span>
+                        <span id="bgmVolText" class="text-sky-600 font-black">50%</span>
+                    </div>
+                    <input id="bgmVolSlider" type="range" min="0" max="100" value="50" class="w-full accent-sky-500 cursor-pointer">
+                </div>
+
+                <!-- SE Volume Slider -->
+                <div class="bg-sky-50/90 p-3 rounded-2xl border border-sky-100">
+                    <div class="flex justify-between mb-1">
+                        <span><i class="fas fa-volume-up text-sky-500 mr-1"></i> 効果音 (SE) 音量</span>
+                        <span id="seVolText" class="text-sky-600 font-black">80%</span>
+                    </div>
+                    <input id="seVolSlider" type="range" min="0" max="100" value="80" class="w-full accent-sky-500 cursor-pointer">
+                </div>
+            </div>
+
+            <!-- Save & Close Button -->
+            <button id="saveSettingsBtn" class="w-full bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-600 hover:to-blue-700 text-white font-black py-3 rounded-2xl shadow-md border-b-4 border-blue-800 btn-bounce cursor-pointer">
+                OK (設定完了)
+            </button>
+        </div>
+    </div>
+
+    <!-- Title Screen Overlay -->
+    <div id="titleScreen" class="fixed inset-0 z-40 flex flex-col items-center justify-center p-4 bg-sky-900/30 backdrop-blur-xs">
+        <div class="glass-panel rounded-3xl p-8 max-w-lg w-full text-center flex flex-col items-center gap-6 shadow-2xl border-4 border-white animate-fade-in">
+            <div class="flex flex-col items-center gap-2">
+                <span class="bg-amber-400 text-amber-950 font-black px-4 py-1 rounded-full text-xs tracking-wider shadow">顔の向きで遊べる！</span>
+                <h1 class="text-3xl sm:text-4xl font-black text-sky-900 tracking-wide drop-shadow-sm">あがれ！バルーンちゃん！</h1>
+            </div>
+
+            <!-- High Score Display -->
+            <div class="bg-amber-100 border-2 border-amber-300 rounded-2xl px-6 py-3 w-full text-center">
+                <div class="text-xs font-bold text-amber-800">最高記録 (ハイスコア)</div>
+                <div class="text-3xl font-black text-amber-600"><span id="titleHighScore">0</span> <span class="text-lg">m</span></div>
+            </div>
+
+            <!-- Game Instructions -->
+            <div class="bg-sky-50 p-4 rounded-2xl text-left text-xs sm:text-sm text-gray-700 font-bold space-y-2 border border-sky-100 w-full">
+                <div class="flex items-center gap-2 text-sky-900 font-black border-b border-sky-200 pb-1">
+                    <i class="fas fa-info-circle text-sky-500"></i> あそびかた
+                </div>
+                <p>・顔を左右に向けると、バルーンちゃんがその方向へ進みます！</p>
+                <p class="text-amber-700">・<span class="font-black">おにぎり 🍙</span> を取るとロケット急上昇！一気に距離を稼げます！</p>
+                <p class="text-purple-700">・<span class="font-black">棘ボール 💣</span> に当たるとスピードダウンしちゃいます！</p>
+            </div>
+
+            <!-- Start Game Button -->
+            <button id="startGameBtn" class="w-full bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-500 hover:to-amber-600 text-amber-950 font-black text-xl py-4 rounded-2xl shadow-lg border-b-4 border-amber-700 btn-bounce cursor-pointer flex items-center justify-center gap-2">
+                <i class="fas fa-play"></i> ゲームをはじめる
+            </button>
+            
+            <p class="text-xs text-gray-500 font-bold">※ 画面タップ や スペースキー でもスタートできます</p>
+        </div>
+    </div>
+
+    <!-- Countdown Overlay -->
+    <div id="countdownOverlay" class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs hidden pointer-events-none">
+        <div id="countdownText" class="text-8xl sm:text-9xl font-black text-amber-300 drop-shadow-[0_10px_10px_rgba(0,0,0,0.5)] animate-bounce">
+            3
+        </div>
+    </div>
+
+    <!-- Playing HUD -->
+    <div id="gameHud" class="fixed inset-0 z-30 pointer-events-none hidden">
+        <!-- Distance Counter (Bottom Center) -->
+        <div class="absolute bottom-6 left-1/2 -translate-x-1/2 bg-white/90 backdrop-blur-md border-4 border-sky-400 rounded-3xl px-8 py-3 shadow-xl flex items-baseline gap-2">
+            <span class="text-xs font-black text-sky-800">ひこうきょり</span>
+            <span id="hudDistance" class="text-4xl sm:text-5xl font-black text-sky-600">0</span>
+            <span class="text-xl font-bold text-sky-800">m</span>
+        </div>
+
+        <!-- Remaining Time (Top Right Center) -->
+        <div class="absolute top-4 left-1/2 -translate-x-1/2 bg-amber-400 border-3 border-white rounded-full px-6 py-2 shadow-lg flex items-center gap-2">
+            <i class="fas fa-stopwatch text-amber-950 text-lg"></i>
+            <span class="text-xs font-black text-amber-950">のこり時間:</span>
+            <span id="hudTime" class="text-2xl font-black text-amber-950">30</span>
+            <span class="text-xs font-bold text-amber-950">秒</span>
+        </div>
+    </div>
+
+    <!-- Game Over / Result Screen -->
+    <div id="gameOverScreen" class="fixed inset-0 z-40 flex flex-col items-center justify-center p-4 bg-black/60 backdrop-blur-md hidden">
+        <div class="glass-panel rounded-3xl p-8 max-w-md w-full text-center flex flex-col items-center gap-5 shadow-2xl border-4 border-white">
+            <h2 class="text-3xl font-black text-amber-500 flex items-center gap-2">
+                <i class="fas fa-flag-checkered"></i> タイムアップ！
+            </h2>
+            <p id="gameOverReason" class="text-sm font-bold text-gray-600">制限時間になりました！</p>
+
+            <!-- Result Score -->
+            <div class="bg-sky-50 border-2 border-sky-200 rounded-2xl p-4 w-full">
+                <div class="text-xs font-bold text-sky-700">今回の記録</div>
+                <div class="text-5xl font-black text-sky-600 my-1"><span id="resultScore">0</span> <span class="text-2xl">m</span></div>
+                <div class="text-xs font-bold text-gray-500 mt-2">最高記録: <span id="resultHighScore" class="font-black text-amber-600">0</span> m</div>
+            </div>
+
+            <!-- Retry / Return to Title Button -->
+            <button id="restartBtn" class="w-full bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-600 hover:to-blue-700 text-white font-black text-lg py-4 rounded-2xl shadow-lg border-b-4 border-blue-800 btn-bounce cursor-pointer flex items-center justify-center gap-2">
+                <i class="fas fa-redo"></i> もう一度あそぶ
+            </button>
+        </div>
+    </div>
+
+    <script>
+        class SoundEngine {
+            constructor() {
+                this.ctx = null;
+                this.muted = false;
+                this.bgmVolume = 0.5;
+                this.seVolume = 0.8;
+
+                // BGM Audio Elements (GitHub Raw)
+                const BASE_URL = 'https://raw.githubusercontent.com/Hakubeisan/balloon_BGM/main/';
+                this.bgmTitle = new Audio(BASE_URL + 'MusMus-BGM-103.mp3');
+                this.bgmGame = new Audio(BASE_URL + 'MusMus-BGM-125.mp3');
+                this.bgmResult = new Audio(BASE_URL + 'MusMus-BGM-088.mp3');
+
+                this.bgmTitle.loop = true;
+                this.bgmGame.loop = true;
+                this.bgmResult.loop = true;
+
+                this.currentBgm = null;
+            }
+
+            init() {
+                if (!this.ctx) {
+                    const AudioContext = window.AudioContext || window.webkitAudioContext;
+                    this.ctx = new AudioContext();
+                }
+                if (this.ctx.state === 'suspended') {
+                    this.ctx.resume();
+                }
+            }
+
+            playBgm(type) {
+                if (this.muted) return;
+                let targetBgm = null;
+                if (type === 'TITLE') targetBgm = this.bgmTitle;
+                else if (type === 'GAME') targetBgm = this.bgmGame;
+                else if (type === 'RESULT') targetBgm = this.bgmResult;
+
+                if (this.currentBgm === targetBgm) return;
+
+                this.stopBGM();
+
+                if (targetBgm) {
+                    this.currentBgm = targetBgm;
+                    this.currentBgm.volume = this.bgmVolume;
+                    this.currentBgm.playbackRate = 1.0;
+                    this.currentBgm.currentTime = 0;
+                    this.currentBgm.play().catch(e => console.warn("BGM Play prevented:", e));
+                }
+            }
+
+            setGameBgmSpeed(speed) {
+                if (this.currentBgm === this.bgmGame) {
+                    this.bgmGame.playbackRate = speed;
+                }
+            }
+
+            updateVolume() {
+                if (this.currentBgm) {
+                    this.currentBgm.volume = this.muted ? 0 : this.bgmVolume;
+                }
+            }
+
+            stopBGM() {
+                if (this.currentBgm) {
+                    this.currentBgm.pause();
+                    this.currentBgm.currentTime = 0;
+                    this.currentBgm = null;
+                }
+            }
+
+            playBeep(isHigh = false) {
+                if (this.muted || !this.ctx || this.seVolume <= 0) return;
+                const now = this.ctx.currentTime;
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(isHigh ? 880 : 440, now);
+                gain.gain.setValueAtTime(0.3 * this.seVolume, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + (isHigh ? 0.3 : 0.15));
+                osc.connect(gain);
+                gain.connect(this.ctx.destination);
+                osc.start();
+                osc.stop(now + (isHigh ? 0.3 : 0.15));
+            }
+
+            playBoost() {
+                if (this.muted || !this.ctx || this.seVolume <= 0) return;
+                const now = this.ctx.currentTime;
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(150, now);
+                osc.frequency.exponentialRampToValueAtTime(800, now + 0.4);
+                gain.gain.setValueAtTime(0.35 * this.seVolume, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.4);
+                osc.connect(gain);
+                gain.connect(this.ctx.destination);
+                osc.start();
+                osc.stop(now + 0.4);
+            }
+
+            playHit() {
+                if (this.muted || !this.ctx || this.seVolume <= 0) return;
+                const now = this.ctx.currentTime;
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.type = 'triangle';
+                osc.frequency.setValueAtTime(300, now);
+                osc.frequency.exponentialRampToValueAtTime(90, now + 0.3);
+                gain.gain.setValueAtTime(0.4 * this.seVolume, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.3);
+                osc.connect(gain);
+                gain.connect(this.ctx.destination);
+                osc.start();
+                osc.stop(now + 0.3);
+            }
+        }
+
+        const audio = new SoundEngine();
+
+        const CANVAS = document.getElementById('gameCanvas');
+        const CTR = CANVAS.getContext('2d');
+
+        let currentControlMode = 'CAMERA'; 
+        let cameraDriveMode = 'YAW';
+        let sensitivity = 1.0; 
+        let timeLimit = 30; // 10s to 90s
+        let cameraOpacity = 100; // 0% to 100%
+
+        let rawControlOffset = 0; 
+        let playerXRatio = 0.5;   
+        let playerVelocityX = 0;  
+
+        let gameState = 'TITLE'; // 'TITLE' | 'COUNTDOWN' | 'PLAYING' | 'GAMEOVER'
+        let distance = 0; // Flight distance in meters
+        let timeLeft = 30;
+        let gameTimerInterval = null;
+
+        // Boost and Slow status timers (frames)
+        let boostTimer = 0;
+        let slowTimer = 0;
+
+        let highScore = parseInt(localStorage.getItem('balloon_distance_high_score') || '0', 10);
+
+        let width = window.innerWidth;
+        let height = window.innerHeight;
+
+        const balloon = {
+            x: width / 2,
+            y: height * 0.68,
+            radius: 36,
+            wobble: 0
+        };
+
+        function resizeCanvas() {
+            width = window.innerWidth;
+            height = window.innerHeight;
+            CANVAS.width = width;
+            CANVAS.height = height;
+            if (balloon) {
+                balloon.y = height * 0.68;
+            }
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        let objects = [];
+        let particles = [];
+        let clouds = [];
+
+        const keys = { Left: false, Right: false };
+
+        const videoElement = document.getElementById('webcamVideo');
+        const faceStatusEl = document.getElementById('faceStatus');
+        const cameraPreviewContainer = document.getElementById('cameraPreviewContainer');
+        const moveDirIndicator = document.getElementById('moveDirIndicator');
+
+        let faceMesh = null;
+        let cameraStream = null;
+
+        async function initFaceMesh() {
+            try {
+                faceMesh = new FaceMesh({
+                    locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`
+                });
+
+                faceMesh.setOptions({
+                    maxNumFaces: 1,
+                    refineLandmarks: false,
+                    minDetectionConfidence: 0.5,
+                    minTrackingConfidence: 0.5
+                });
+
+                faceMesh.onResults(onFaceMeshResults);
+
+                cameraStream = new Camera(videoElement, {
+                    onFrame: async () => {
+                        if (currentControlMode === 'CAMERA') {
+                            await faceMesh.send({ image: videoElement });
+                        }
+                    },
+                    width: 640,
+                    height: 480
+                });
+
+                await cameraStream.start();
+                faceStatusEl.innerText = "かお OK!";
+                faceStatusEl.className = "text-xs font-black px-3 py-1.5 rounded-full bg-emerald-600 text-white shadow-md border border-white/30 backdrop-blur-sm";
+            } catch (err) {
+                console.warn("Camera init failed. Falling back to mouse mode.", err);
+                switchControlMode('MOUSE');
+            }
+        }
+
+        function onFaceMeshResults(results) {
+            if (results.multiFaceLandmarks && results.multiFaceLandmarks.length > 0) {
+                const landmarks = results.multiFaceLandmarks[0];
+                const nose = landmarks[1];
+                const rightCheek = landmarks[234];
+                const leftCheek = landmarks[454];
+
+                if (cameraDriveMode === 'YAW') {
+                    const faceWidth = Math.abs(leftCheek.x - rightCheek.x);
+                    const faceCenter = (rightCheek.x + leftCheek.x) / 2;
+                    const yawRatio = (nose.x - faceCenter) / (faceWidth * 0.45 || 0.1);
+                    rawControlOffset = Math.max(-1.0, Math.min(1.0, -yawRatio));
+                } else {
+                    const posX = 1.0 - nose.x;
+                    rawControlOffset = Math.max(-1.0, Math.min(1.0, (posX - 0.5) * 2.5));
+                }
+
+                faceStatusEl.innerText = "かお 認識中";
+                faceStatusEl.className = "text-xs font-black px-3 py-1.5 rounded-full bg-emerald-600 text-white shadow-md border border-white/30 backdrop-blur-sm";
+            } else {
+                faceStatusEl.innerText = "顔を探しています";
+                faceStatusEl.className = "text-xs font-black px-3 py-1.5 rounded-full bg-amber-600 text-white shadow-md border border-white/30 backdrop-blur-sm";
+                rawControlOffset = 0;
+            }
+        }
+
+        const settingsModal = document.getElementById('settingsModal');
+        const openSettingsBtn = document.getElementById('openSettingsBtn');
+        const closeSettingsBtn = document.getElementById('closeSettingsBtn');
+        const saveSettingsBtn = document.getElementById('saveSettingsBtn');
+
+        openSettingsBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            audio.init();
+            settingsModal.classList.remove('hidden');
+        });
+
+        closeSettingsBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            settingsModal.classList.add('hidden');
+        });
+
+        saveSettingsBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            settingsModal.classList.add('hidden');
+        });
+
+        const modeYawBtn = document.getElementById('modeYawBtn');
+        const modePosBtn = document.getElementById('modePosBtn');
+
+        modeYawBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            cameraDriveMode = 'YAW';
+            modeYawBtn.className = "py-2 px-3 rounded-xl border-2 border-sky-500 bg-sky-500 text-white font-bold text-xs flex items-center justify-center gap-1 cursor-pointer";
+            modePosBtn.className = "py-2 px-3 rounded-xl border-2 border-sky-200 bg-white text-gray-600 font-bold text-xs flex items-center justify-center gap-1 cursor-pointer";
+        });
+
+        modePosBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            cameraDriveMode = 'POSITION';
+            modePosBtn.className = "py-2 px-3 rounded-xl border-2 border-sky-500 bg-sky-500 text-white font-bold text-xs flex items-center justify-center gap-1 cursor-pointer";
+            modeYawBtn.className = "py-2 px-3 rounded-xl border-2 border-sky-200 bg-white text-gray-600 font-bold text-xs flex items-center justify-center gap-1 cursor-pointer";
+        });
+
+        const sensitivitySlider = document.getElementById('sensitivitySlider');
+        const sensitivityText = document.getElementById('sensitivityText');
+        const timeLimitSlider = document.getElementById('timeLimitSlider');
+        const timeLimitText = document.getElementById('timeLimitText');
+        const cameraOpacitySlider = document.getElementById('cameraOpacitySlider');
+        const cameraOpacityText = document.getElementById('cameraOpacityText');
+        const bgmVolSlider = document.getElementById('bgmVolSlider');
+        const bgmVolText = document.getElementById('bgmVolText');
+        const seVolSlider = document.getElementById('seVolSlider');
+        const seVolText = document.getElementById('seVolText');
+
+        sensitivitySlider.addEventListener('input', (e) => {
+            sensitivity = parseFloat(e.target.value);
+            sensitivityText.innerText = `${sensitivity < 1.0 ? 'ひかえめ' : sensitivity > 1.5 ? 'たかめ' : '標準'} (${sensitivity}x)`;
+        });
+
+        timeLimitSlider.addEventListener('input', (e) => {
+            timeLimit = parseInt(e.target.value, 10);
+            timeLimitText.innerText = `${timeLimit} 秒`;
+            document.getElementById('hudTime').innerText = timeLimit;
+        });
+
+        cameraOpacitySlider.addEventListener('input', (e) => {
+            cameraOpacity = parseInt(e.target.value, 10);
+            cameraOpacityText.innerText = `${cameraOpacity}%`;
+            videoElement.style.opacity = (cameraOpacity / 100).toString();
+        });
+
+        bgmVolSlider.addEventListener('input', (e) => {
+            audio.bgmVolume = parseInt(e.target.value, 10) / 100;
+            bgmVolText.innerText = `${e.target.value}%`;
+            audio.updateVolume();
+        });
+
+        seVolSlider.addEventListener('input', (e) => {
+            audio.seVolume = parseInt(e.target.value, 10) / 100;
+            seVolText.innerText = `${e.target.value}%`;
+        });
+
+        const controlModeBtn = document.getElementById('controlModeBtn');
+        const controlModeIcon = document.getElementById('controlModeIcon');
+        const controlModeText = document.getElementById('controlModeText');
+
+        function switchControlMode(mode) {
+            currentControlMode = mode;
+            if (mode === 'CAMERA') {
+                controlModeIcon.className = "fas fa-camera text-sky-600";
+                controlModeText.innerText = "顔向き操作";
+            } else if (mode === 'MOUSE') {
+                controlModeIcon.className = "fas fa-mouse text-sky-600";
+                controlModeText.innerText = "マウス/タッチ";
+            } else {
+                controlModeIcon.className = "fas fa-keyboard text-sky-600";
+                controlModeText.innerText = "キーボード";
+            }
+        }
+
+        controlModeBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            audio.init();
+            if (currentControlMode === 'CAMERA') switchControlMode('MOUSE');
+            else if (currentControlMode === 'MOUSE') switchControlMode('KEYBOARD');
+            else switchControlMode('CAMERA');
+        });
+
+        window.addEventListener('pointermove', (e) => {
+            if (currentControlMode === 'MOUSE') {
+                const center = width / 2;
+                rawControlOffset = Math.max(-1.0, Math.min(1.0, (e.clientX - center) / (width * 0.4)));
+            }
+        });
+
+        function updatePlayerMovement() {
+            const BASE_SPEED = 0.018 * sensitivity;
+            const DEADZONE = 0.10;
+
+            if (currentControlMode === 'CAMERA' || currentControlMode === 'MOUSE') {
+                const offset = rawControlOffset;
+
+                if (Math.abs(offset) > DEADZONE) {
+                    const dir = Math.sign(offset);
+                    const magnitude = (Math.abs(offset) - DEADZONE) / (1.0 - DEADZONE);
+                    playerVelocityX = dir * Math.pow(magnitude, 1.2) * BASE_SPEED;
+
+                    if (dir > 0) {
+                        moveDirIndicator.innerText = `右進 → (${Math.round(magnitude * 100)}%)`;
+                        moveDirIndicator.className = "text-xs text-emerald-300 font-extrabold drop-shadow mt-1 bg-black/60 px-3 py-1 rounded-full border border-white/20";
+                    } else {
+                        moveDirIndicator.innerText = `← 左進 (${Math.round(magnitude * 100)}%)`;
+                        moveDirIndicator.className = "text-xs text-emerald-300 font-extrabold drop-shadow mt-1 bg-black/60 px-3 py-1 rounded-full border border-white/20";
+                    }
+                } else {
+                    playerVelocityX = 0;
+                    moveDirIndicator.innerText = "正面 (停止)";
+                    moveDirIndicator.className = "text-xs text-yellow-300 font-extrabold drop-shadow mt-1 bg-black/60 px-3 py-1 rounded-full border border-white/20";
+                }
+            } else if (currentControlMode === 'KEYBOARD') {
+                playerVelocityX = 0;
+                if (keys.Left) playerVelocityX = -BASE_SPEED;
+                if (keys.Right) playerVelocityX = BASE_SPEED;
+            }
+
+            playerXRatio += playerVelocityX;
+            playerXRatio = Math.max(0.06, Math.min(0.94, playerXRatio));
+            balloon.x = playerXRatio * width;
+        }
+
+        window.addEventListener('keydown', (e) => {
+            if (e.code === 'Space') {
+                e.preventDefault();
+                audio.init();
+                handleGlobalAction();
+            } else if (e.code === 'ArrowLeft') {
+                keys.Left = true;
+            } else if (e.code === 'ArrowRight') {
+                keys.Right = true;
+            }
+        });
+
+        window.addEventListener('keyup', (e) => {
+            if (e.code === 'ArrowLeft') keys.Left = false;
+            if (e.code === 'ArrowRight') keys.Right = false;
+        });
+
+        window.addEventListener('pointerdown', (e) => {
+            audio.init();
+            if (e.target.closest('#controlModeBtn') || e.target.closest('#soundToggleBtn') || e.target.closest('#openSettingsBtn') || e.target.closest('#settingsModal')) return;
+            handleGlobalAction();
+        });
+
+        document.getElementById('startGameBtn').addEventListener('click', (e) => {
+            e.stopPropagation();
+            audio.init();
+            startCountdown();
+        });
+
+        document.getElementById('restartBtn').addEventListener('click', (e) => {
+            e.stopPropagation();
+            audio.init();
+            showTitle();
+        });
+
+        function handleGlobalAction() {
+            if (gameState === 'TITLE') {
+                startCountdown();
+            } else if (gameState === 'GAMEOVER') {
+                showTitle();
+            }
+        }
+
+        const soundToggleBtn = document.getElementById('soundToggleBtn');
+        const soundIcon = document.getElementById('soundIcon');
+
+        soundToggleBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            audio.init();
+            audio.muted = !audio.muted;
+            if (audio.muted) {
+                soundIcon.className = 'fas fa-volume-mute text-gray-400';
+            } else {
+                soundIcon.className = 'fas fa-volume-up text-sky-600';
+            }
+        });
+
+        for (let i = 0; i < 10; i++) {
+            clouds.push({
+                x: Math.random() * width,
+                y: Math.random() * height,
+                scale: 0.6 + Math.random() * 0.8,
+                speed: 0.8 + Math.random() * 1.2
+            });
+        }
+
+        function spawnObject() {
+            const isObstacle = Math.random() < 0.45;
+            const type = isObstacle ? 'OBSTACLE' : 'ONIGIRI';
+            const radius = isObstacle ? 28 : 36; // おにぎりのサイズを大きく変更 (25 -> 36)
+
+            objects.push({
+                type: type,
+                x: Math.random() * (width - 100) + 50,
+                y: -50,
+                radius: radius,
+                baseSpeed: 3.0 + Math.random() * 2.0,
+                rotation: Math.random() * Math.PI * 2,
+                rotSpeed: (Math.random() - 0.5) * 0.06
+            });
+        }
+
+        function createParticles(x, y, color, count = 12) {
+            for (let i = 0; i < count; i++) {
+                const angle = Math.random() * Math.PI * 2;
+                const speed = 2 + Math.random() * 6;
+                particles.push({
+                    x: x,
+                    y: y,
+                    vx: Math.cos(angle) * speed,
+                    vy: Math.sin(angle) * speed,
+                    radius: 3 + Math.random() * 5,
+                    color: color,
+                    alpha: 1
+                });
+            }
+        }
+
+        function drawCloud(c) {
+            CTR.save();
+            CTR.translate(c.x, c.y);
+            CTR.scale(c.scale, c.scale);
+            CTR.fillStyle = 'rgba(255, 255, 255, 0.75)';
+            CTR.beginPath();
+            CTR.arc(0, 0, 30, 0, Math.PI * 2);
+            CTR.arc(25, -10, 25, 0, Math.PI * 2);
+            CTR.arc(50, 0, 30, 0, Math.PI * 2);
+            CTR.arc(25, 10, 20, 0, Math.PI * 2);
+            CTR.fill();
+            CTR.restore();
+        }
+
+        function drawBalloon(x, y, rad, wobble, isBoosting, isSlowed) {
+            CTR.save();
+            CTR.translate(x, y);
+
+            // Rocket Flame Effect when Boosted
+            if (isBoosting) {
+                CTR.save();
+                CTR.translate(0, rad * 1.15 + 8);
+                const flameLength = 35 + Math.random() * 25;
+                const flameWidth = 20 + Math.random() * 8;
+
+                CTR.beginPath();
+                CTR.moveTo(-flameWidth / 2, 0);
+                CTR.quadraticCurveTo(0, flameLength * 1.2, flameWidth / 2, 0);
+                CTR.fillStyle = '#ff5500';
+                CTR.fill();
+
+                CTR.beginPath();
+                CTR.moveTo(-flameWidth / 3, 0);
+                CTR.quadraticCurveTo(0, flameLength * 0.8, flameWidth / 3, 0);
+                CTR.fillStyle = '#ffea00';
+                CTR.fill();
+                CTR.restore();
+            }
+
+            // Balloon main body
+            CTR.beginPath();
+            CTR.ellipse(0, 0, rad, rad * 1.15, 0, 0, Math.PI * 2);
+            CTR.fillStyle = isSlowed ? '#8a639b' : '#ff4769';
+            CTR.fill();
+            CTR.lineWidth = 4;
+            CTR.strokeStyle = isSlowed ? '#523263' : '#d02040';
+            CTR.stroke();
+
+            // Shine reflection
+            CTR.beginPath();
+            CTR.ellipse(-rad * 0.35, -rad * 0.4, rad * 0.25, rad * 0.4, -Math.PI / 6, 0, Math.PI * 2);
+            CTR.fillStyle = 'rgba(255, 255, 255, 0.45)';
+            CTR.fill();
+
+            // Knot
+            CTR.beginPath();
+            CTR.moveTo(-6, rad * 1.15);
+            CTR.lineTo(6, rad * 1.15);
+            CTR.lineTo(0, rad * 1.15 + 8);
+            CTR.closePath();
+            CTR.fillStyle = '#d02040';
+            CTR.fill();
+
+            // String
+            CTR.beginPath();
+            CTR.moveTo(0, rad * 1.15 + 8);
+            const wave = Math.sin(wobble) * 8;
+            CTR.quadraticCurveTo(wave, rad * 1.15 + 25, -wave, rad * 1.15 + 40);
+            CTR.strokeStyle = '#ffffff';
+            CTR.lineWidth = 3;
+            CTR.stroke();
+
+            // Eyes and Face Expressions
+            CTR.fillStyle = '#222222';
+            if (isSlowed) {
+                CTR.lineWidth = 3.5;
+                CTR.strokeStyle = '#222222';
+                CTR.beginPath(); CTR.arc(-13, -2, 4, 0, Math.PI * 1.5); CTR.stroke();
+                CTR.beginPath(); CTR.arc(13, -2, 4, 0, Math.PI * 1.5); CTR.stroke();
+                CTR.beginPath(); CTR.moveTo(-8, 10); CTR.quadraticCurveTo(0, 4, 8, 10); CTR.stroke();
+            } else if (isBoosting) {
+                CTR.lineWidth = 3.5;
+                CTR.strokeStyle = '#222222';
+                CTR.beginPath(); CTR.moveTo(-18, -6); CTR.lineTo(-10, -2); CTR.lineTo(-18, 2); CTR.stroke();
+                CTR.beginPath(); CTR.moveTo(18, -6); CTR.lineTo(10, -2); CTR.lineTo(18, 2); CTR.stroke();
+                CTR.beginPath(); CTR.arc(0, 4, 8, 0, Math.PI); CTR.fillStyle = '#d02040'; CTR.fill();
+            } else {
+                CTR.beginPath(); CTR.arc(-13, -2, 4.5, 0, Math.PI * 2); CTR.fill();
+                CTR.beginPath(); CTR.arc(13, -2, 4.5, 0, Math.PI * 2); CTR.fill();
+                CTR.fillStyle = 'rgba(255, 120, 160, 0.6)';
+                CTR.beginPath(); CTR.ellipse(-20, 6, 6, 4, 0, 0, Math.PI * 2); CTR.fill();
+                CTR.beginPath(); CTR.ellipse(20, 6, 6, 4, 0, 0, Math.PI * 2); CTR.fill();
+                CTR.beginPath(); CTR.arc(0, 4, 8, 0.1, Math.PI - 0.1); CTR.lineWidth = 3; CTR.strokeStyle = '#222222'; CTR.stroke();
+            }
+
+            CTR.restore();
+        }
+
+        function drawSpikeBall(obj) {
+            CTR.save();
+            CTR.translate(obj.x, obj.y);
+            CTR.rotate(obj.rotation);
+
+            const spikes = 8;
+            const outerRad = obj.radius;
+            const innerRad = obj.radius * 0.55;
+
+            CTR.beginPath();
+            for (let i = 0; i < spikes * 2; i++) {
+                const r = (i % 2 === 0) ? outerRad : innerRad;
+                const a = (i / (spikes * 2)) * Math.PI * 2;
+                const x = Math.cos(a) * r;
+                const y = Math.sin(a) * r;
+                if (i === 0) CTR.moveTo(x, y);
+                else CTR.lineTo(x, y);
+            }
+            CTR.closePath();
+            CTR.fillStyle = '#3f1345';
+            CTR.fill();
+            CTR.lineWidth = 3;
+            CTR.strokeStyle = '#e03131';
+            CTR.stroke();
+
+            CTR.fillStyle = '#ff2222';
+            CTR.beginPath();
+            CTR.arc(0, 0, 6, 0, Math.PI * 2);
+            CTR.fill();
+
+            CTR.restore();
+        }
+
+        function drawOnigiri(obj) {
+            CTR.save();
+            CTR.translate(obj.x, obj.y);
+            CTR.rotate(obj.rotation);
+
+            const r = obj.radius;
+            CTR.beginPath();
+            CTR.moveTo(0, -r);
+            CTR.quadraticCurveTo(r * 1.1, r, r * 0.8, r);
+            CTR.quadraticCurveTo(0, r * 1.1, -r * 0.8, r);
+            CTR.quadraticCurveTo(-r * 1.1, r, 0, -r);
+            CTR.fillStyle = '#ffffff';
+            CTR.fill();
+            CTR.lineWidth = 3;
+            CTR.strokeStyle = '#cbd5e1';
+            CTR.stroke();
+
+            CTR.fillStyle = '#1e293b';
+            CTR.fillRect(-r * 0.45, 0, r * 0.9, r * 0.95);
+
+            CTR.restore();
+        }
+
+        let lastSpawnTime = 0;
+
+        function startCountdown() {
+            gameState = 'COUNTDOWN';
+            distance = 0;
+            timeLeft = timeLimit;
+            boostTimer = 0;
+            slowTimer = 0;
+            objects = [];
+            particles = [];
+            balloon.x = width / 2;
+            balloon.y = height * 0.68;
+            playerXRatio = 0.5;
+
+            audio.playBgm('GAME');
+            audio.setGameBgmSpeed(1.0); // 新規ゲーム開始時にBGM再生速度を1.0倍にリセット
+
+            document.getElementById('titleScreen').classList.add('hidden');
+            document.getElementById('gameOverScreen').classList.add('hidden');
+            document.getElementById('gameHud').classList.remove('hidden');
+            document.getElementById('hudTime').innerText = timeLeft;
+            document.getElementById('hudDistance').innerText = '0';
+
+            const countdownOverlay = document.getElementById('countdownOverlay');
+            const countdownText = document.getElementById('countdownText');
+            countdownOverlay.classList.remove('hidden');
+
+            let count = 3;
+            countdownText.innerText = count;
+            audio.playBeep(false);
+
+            const timer = setInterval(() => {
+                count--;
+                if (count > 0) {
+                    countdownText.innerText = count;
+                    audio.playBeep(false);
+                } else if (count === 0) {
+                    countdownText.innerText = "GO!";
+                    audio.playBeep(true);
+                } else {
+                    clearInterval(timer);
+                    countdownOverlay.classList.add('hidden');
+                    startGame();
+                }
+            }, 800);
+        }
+
+        function startGame() {
+            gameState = 'PLAYING';
+
+            if (gameTimerInterval) clearInterval(gameTimerInterval);
+            gameTimerInterval = setInterval(() => {
+                if (gameState === 'PLAYING') {
+                    timeLeft--;
+                    document.getElementById('hudTime').innerText = timeLeft;
+
+                    if (timeLeft <= 20) {
+                        audio.setGameBgmSpeed(1.5);
+                    } else {
+                        audio.setGameBgmSpeed(1.0);
+                    }
+
+                    if (timeLeft <= 0) {
+                        gameOver("制限時間になりました！");
+                    }
+                }
+            }, 1000);
+        }
+
+        function gameOver(reason) {
+            gameState = 'GAMEOVER';
+            audio.playBgm('RESULT');
+            if (gameTimerInterval) clearInterval(gameTimerInterval);
+
+            const finalDistance = Math.floor(distance);
+            if (finalDistance > highScore) {
+                highScore = finalDistance;
+                localStorage.setItem('balloon_distance_high_score', highScore.toString());
+            }
+
+            document.getElementById('resultScore').innerText = finalDistance;
+            document.getElementById('resultHighScore').innerText = highScore;
+            document.getElementById('titleHighScore').innerText = highScore;
+            document.getElementById('gameOverReason').innerText = reason;
+
+            document.getElementById('gameHud').classList.add('hidden');
+            document.getElementById('gameOverScreen').classList.remove('hidden');
+        }
+
+        function showTitle() {
+            gameState = 'TITLE';
+            audio.playBgm('TITLE');
+            document.getElementById('gameOverScreen').classList.add('hidden');
+            document.getElementById('titleScreen').classList.remove('hidden');
+            document.getElementById('titleHighScore').innerText = highScore;
+        }
+
+        function gameLoop(timestamp) {
+            CTR.clearRect(0, 0, width, height);
+
+            if (cameraOpacity < 100) {
+                CTR.fillStyle = `rgba(29, 130, 210, ${(100 - cameraOpacity) / 100})`;
+                CTR.fillRect(0, 0, width, height);
+            }
+
+            let speedMultiplier = 1.0;
+            if (boostTimer > 0) {
+                boostTimer--;
+                speedMultiplier = 2.8;
+            } else if (slowTimer > 0) {
+                slowTimer--;
+                speedMultiplier = 0.45;
+            }
+
+            // 1. Scroll Clouds
+            for (let c of clouds) {
+                if (gameState === 'PLAYING' || gameState === 'COUNTDOWN') {
+                    c.y += c.speed * speedMultiplier * (gameState === 'PLAYING' ? 2.0 : 0.6);
+                    if (c.y > height + 60) {
+                        c.y = -60;
+                        c.x = Math.random() * width;
+                    }
+                }
+                drawCloud(c);
+            }
+
+            // Update balloon horizontal movement
+            if (gameState === 'PLAYING' || gameState === 'COUNTDOWN') {
+                updatePlayerMovement();
+                balloon.wobble += 0.05;
+            }
+
+            // 2. Gameplay Logic
+            if (gameState === 'PLAYING') {
+                distance += 0.25 * speedMultiplier;
+                document.getElementById('hudDistance').innerText = Math.floor(distance);
+
+                const spawnInterval = boostTimer > 0 ? 500 : 850;
+                if (timestamp - lastSpawnTime > spawnInterval) {
+                    spawnObject();
+                    lastSpawnTime = timestamp;
+                }
+
+                for (let i = objects.length - 1; i >= 0; i--) {
+                    const obj = objects[i];
+                    obj.y += obj.baseSpeed * speedMultiplier;
+                    obj.rotation += obj.rotSpeed;
+
+                    const dx = obj.x - balloon.x;
+                    const dy = obj.y - balloon.y;
+                    const dist = Math.hypot(dx, dy);
+
+                    if (dist < balloon.radius + obj.radius) {
+                        if (obj.type === 'ONIGIRI') {
+                            audio.playBoost();
+                            boostTimer = 160; 
+                            slowTimer = 0;
+                            createParticles(obj.x, obj.y, '#ffaa00', 16);
+                            objects.splice(i, 1);
+                            continue;
+                        } else if (obj.type === 'OBSTACLE') {
+                            audio.playHit();
+                            boostTimer = 0; 
+                            slowTimer = 120; 
+                            createParticles(obj.x, obj.y, '#aa22aa', 16);
+                            objects.splice(i, 1);
+                            continue;
+                        }
+                    }
+
+                    if (obj.y > height + 80) {
+                        objects.splice(i, 1);
+                    }
+                }
+            }
+
+            // 3. Render Game Objects
+            for (let obj of objects) {
+                if (obj.type === 'OBSTACLE') drawSpikeBall(obj);
+                else drawOnigiri(obj);
+            }
+
+            // 4. Render Player Balloon
+            if (gameState !== 'TITLE') {
+                drawBalloon(balloon.x, balloon.y, balloon.radius, balloon.wobble, boostTimer > 0, slowTimer > 0);
+            }
+
+            // 5. Update & Render Particles
+            for (let i = particles.length - 1; i >= 0; i--) {
+                const p = particles[i];
+                p.x += p.vx;
+                p.y += p.vy;
+                p.alpha -= 0.03;
+                if (p.alpha <= 0) {
+                    particles.splice(i, 1);
+                } else {
+                    CTR.save();
+                    CTR.globalAlpha = p.alpha;
+                    CTR.fillStyle = p.color;
+                    CTR.beginPath();
+                    CTR.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+                    CTR.fill();
+                    CTR.restore();
+                }
+            }
+
+            requestAnimationFrame(gameLoop);
+        }
+
+        // Initialize Title BGM on start
+        document.getElementById('titleHighScore').innerText = highScore;
+
+        // Initialize MediaPipe Camera
+        initFaceMesh();
+
+        // Start animation frame loop
+        requestAnimationFrame(gameLoop);
+    </script>
+</body>
+</html>
